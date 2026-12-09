@@ -296,6 +296,32 @@ class ModelValidationTests(unittest.TestCase):
             finally:
                 result_wb.close()
 
+    def test_gate_id_shared_with_event_row_is_rejected(self):
+        wb = workbook_for(tree(("G", "OR", ["F1", "F2"]), {"G"}), {"G": "Fixed", "F1": "Fixed", "F2": "Fixed"})
+        try:
+            with self.assertRaisesRegex(ValueError, "defined in both the 'events' and 'gates' worksheets: G"):
+                fta.validate_model(wb)
+        finally:
+            wb.close()
+
+    def test_duplicate_id_within_events_sheet_is_rejected(self):
+        wb = workbook_for(tree(("TOP", "OR", ["F1", "F2"]), {"TOP"}), {"F1": "Fixed", "F2": "Fixed"})
+        wb["events"].append(["F1", "Fixed", 0.001, 2])
+        try:
+            with self.assertRaisesRegex(ValueError, "Duplicate ID\\(s\\) in the 'events' worksheet: F1"):
+                fta.validate_model(wb)
+        finally:
+            wb.close()
+
+    def test_gate_with_different_children_in_tree_is_rejected(self):
+        root = ("TOP", "OR", [("G", "OR", ["F1", "F2"]), ("H", "OR", [("G", "AND", ["F1", "F3"])])])
+        wb = workbook_for(tree(root, {"TOP", "G", "H"}), {"F1": "Fixed", "F2": "Fixed", "F3": "Fixed"})
+        try:
+            with self.assertRaisesRegex(ValueError, "Gate 'G' is defined with different children or AND/OR types"):
+                fta.validate_model(wb)
+        finally:
+            wb.close()
+
     def test_true_or_operand_is_boolean_true_and_minimizes_to_empty_set(self):
         wb = workbook_for(tree(("G", "OR", ["T", "P"]), {"G"}), {"T": "True", "P": "Probability"})
         try:

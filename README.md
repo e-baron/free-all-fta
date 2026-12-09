@@ -80,6 +80,21 @@ Options:
 
 The workbook contains `events`, `gates`, and the selected tree worksheet. Events require `id`, `model_type`, `allocated value`, and `mean_repair_time`. Gates require `id`, `formula`, and `safety target`; result columns are created/updated as needed. Tree hierarchy headers use `L1_ID`, `L2_ID`, etc., with optional matching `L1_TYPE`, `L2_TYPE` values `AND` or `OR`.
 
+### Workbook consistency checks
+
+Validation runs before any output is written. All errors found are reported together, and the run ends with `No output files were generated.` The checks are:
+
+- **Unique IDs within a worksheet.** An ID may appear only once in `events` and once in `gates`. Error: `ERROR: Duplicate ID(s) in the '<sheet>' worksheet: <IDs>. Each ID must be unique within a worksheet.`
+- **One namespace for events and gates.** An ID must not appear in both `events` and `gates`, even if it is used in only one tree. Error: `ERROR: ID(s) defined in both the 'events' and 'gates' worksheets: <IDs>. Event and gate IDs share one namespace; rename one of each duplicate so every ID refers to a single node.`
+- **One definition per gate in a tree.** A gate ID that appears several times in the selected tree must have the same AND/OR type and the same children at every occurrence. Error: `ERROR: Gate '<ID>' is defined with different children or AND/OR types in tree '<worksheet>' (...). Each gate ID must have a single definition; use a distinct ID for each gate.`
+- **Every tree node is defined.** Each node in the selected tree must exist in `events` or `gates`. Error: `ERROR: Tree node '<ID>' is not defined in the events or gates worksheet.`
+- **Gates have children and a valid type.** A gate with no children, or with children but no `AND`/`OR` type, is rejected. Errors: `ERROR: Gate '<ID>' has no children; ...` and `ERROR: Gate '<ID>' has children but no recognized AND/OR type.`
+- **Supported gate types.** A tree `L<n>_TYPE` value other than `AND`, `OR`, or blank/`NULL` is rejected. Error: `Unsupported gate type '<type>' for gate '<ID>'. Only AND/OR are accepted.`
+- **Required columns.** `events` needs `id`, `model_type`, `allocated value`, and `mean_repair_time`; `gates` needs `id`, `formula`, and `safety target`. Error: `Missing events column: <name>` or `Missing gates column: <name>`.
+- **Event and cut-set quantification.** Unsupported event models, invalid values, and cut sets that cannot be quantified are reported as described in [Event model semantics](#event-model-semantics) and [Minimal cut sets and outputs](#minimal-cut-sets-and-outputs).
+
+To fix a collision, rename one of the duplicated IDs in both the sheet and every tree that references it. A shared ID is not allowed even if the event and gate are used in different trees.
+
 ## Markov calculations
 
 ### Event model semantics

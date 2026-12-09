@@ -9,7 +9,7 @@ import argparse, re, math
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from collections import defaultdict, OrderedDict
+from collections import defaultdict
 from typing import Any, Dict, List, Optional, Set, Tuple
 import openpyxl
 from openpyxl.formatting.rule import CellIsRule
@@ -128,9 +128,9 @@ def tree_sheet(wb, tree_name: str = "tree"):
 
 def parse_tree(ws, event_ids: Set[str], gate_ids: Set[str]):
     """Parse a vertically indented tree: one node per row, level given by Lxx_ID."""
-    children = defaultdict(OrderedDict)
     gtype: Dict[str, str] = {}
-    last_at_level: Dict[int, str] = {}
+    nodes: List[Tuple[str, Optional[str], List[str]]] = []  # (id, type, children) per tree row
+    last_at_level: Dict[int, int] = {}  # level -> index into nodes
     cols = tree_cols(ws)
     for r in range(2, ws.max_row + 1):
         current = None
@@ -146,22 +146,57 @@ def parse_tree(ws, event_ids: Set[str], gate_ids: Set[str]):
         if current is None:
             continue
         lvl, rid, typ = current
-        if rid in gate_ids:
-            children[rid]
         if rid in gate_ids and typ and typ != "NULL":
             if typ not in ("AND", "OR"):
                 raise ValueError(f"Unsupported gate type '{typ}' for gate '{rid}'. Only AND/OR are accepted.")
             gtype[rid] = typ
-        parent = None
+        parent_index = None
         for plvl in sorted([x for x in last_at_level if x < lvl], reverse=True):
-            parent = last_at_level[plvl]
+            parent_index = last_at_level[plvl]
             break
-        if parent and parent in gate_ids:
-            children[parent][rid] = None
-        last_at_level[lvl] = rid
+        if parent_index is not None and nodes[parent_index][0] in gate_ids:
+            nodes[parent_index][2].append(rid)
+        nodes.append((rid, typ, []))
+        last_at_level[lvl] = len(nodes) - 1
         for dlvl in [x for x in list(last_at_level) if x > lvl]:
             del last_at_level[dlvl]
-    return {k: list(v.keys()) for k, v in children.items()}, gtype
+
+    occurrences: Dict[str, Set[Tuple[Optional[str], Tuple[str, ...]]]] = defaultdict(set)
+    children: Dict[str, List[str]] = {rid: [] for rid, _typ, _chs in nodes if rid in gate_ids}
+    for rid, typ, chs in nodes:
+        if rid in gate_ids and chs:
+            unique_children = tuple(dict.fromkeys(chs))
+            occurrences[rid].add((typ, unique_children))
+            children[rid] = list(unique_children)
+    for gid, variants in occurrences.items():
+        if len(variants) > 1:
+            details = "; ".join(f"type {typ or 'missing'}, children {', '.join(chs)}" for typ, chs in sorted(variants, key=str))
+            raise ValueError(
+                f"ERROR: Gate '{gid}' is defined with different children or AND/OR types in tree '{ws.title}' ({details}). "
+                "Each gate ID must have a single definition; use a distinct ID for each gate."
+            )
+    return children, gtype
+
+
+def _duplicate_ids(ws) -> List[str]:
+    """Return IDs that appear on more than one row of an events or gates worksheet."""
+    idc = headers(ws).get("id")
+    if not idc:
+        return []
+    counts: Dict[str, int] = defaultdict(int)
+    for r in range(2, ws.max_row + 1):
+        rid = clean_id(ws.cell(r, idc).value)
+        if rid:
+            counts[rid] += 1
+    return sorted(rid for rid, n in counts.items() if n > 1)
+
+
+def _resolve_shadowed_ids(children, erows, grows):
+    """Resolve IDs defined in both events and gates: a node with children in the selected tree is a gate, otherwise an event."""
+    gate_nodes = {k for k in grows if children.get(k)}
+    event_rows = {k: v for k, v in erows.items() if k not in gate_nodes}
+    gate_rows = {k: v for k, v in grows.items() if k in gate_nodes or k not in erows}
+    return event_rows, gate_rows
 
 
 class Classification(str, Enum):
@@ -476,11 +511,22 @@ def validate_model(workbook, tree_name: str = "tree", value_workbook=None):
     for col in ("formula", "safety target"):
         if col not in gh:
             raise ValueError(f"Missing gates column: {col}")
+    errors: List[str] = []
+    for sheet_name, ws in (("events", we), ("gates", wg)):
+        duplicates = _duplicate_ids(ws)
+        if duplicates:
+            errors.append(f"ERROR: Duplicate ID(s) in the '{sheet_name}' worksheet: {', '.join(duplicates)}. Each ID must be unique within a worksheet.")
+    shared_ids = sorted(set(erows) & set(grows))
+    if shared_ids:
+        errors.append(
+            f"ERROR: ID(s) defined in both the 'events' and 'gates' worksheets: {', '.join(shared_ids)}. "
+            "Event and gate IDs share one namespace; rename one of each duplicate so every ID refers to a single node."
+        )
     children, gtypes = parse_tree(wt, set(erows), set(grows))
+    erows, grows = _resolve_shadowed_ids(children, erows, grows)
     em = eh["model_type"]
     memo: Dict[str, ClassificationResult] = {}
     visiting: Set[str] = set()
-    errors: List[str] = []
 
     def event_class(eid: str) -> ClassificationResult:
         if eid in memo:
@@ -804,6 +850,7 @@ def build_markov_workbook(xlsx: str, out_xlsx: Optional[str] = None, tree_name: 
             raise ValueError(f"Missing gates column: {c}")
 
     children, gtypes = validated["children"], validated["gate_types"]
+    erows, grows = _resolve_shadowed_ids(children, erows, grows)
     em, ea, et = eh["model_type"], eh["allocated value"], eh["mean_repair_time"]
     gf, gt, gc, gm, gd = gh["formula"], gh["safety target"], gh["calculated frequency"], gh["calculated mean repair time"], gh["differences"]
     gp = gh["calculated probability"]
@@ -1276,6 +1323,7 @@ def _diagram_data(xlsx, tree_name="tree"):
     eh, erows = rows_by_id(we); gh, grows = rows_by_id(wg)
     eh, gh = headers(we), headers(wg)
     children, gtypes = parse_tree(wt, set(erows), set(grows))
+    erows, grows = _resolve_shadowed_ids(children, erows, grows)
     memo, events, gates = {}, {}, {}
     for eid, r in erows.items():
         mt = model(we.cell(r, eh.get('model_type')).value) if eh.get('model_type') else 'Unknown'
